@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Street Light Visualization</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .kpi-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: linear-gradient(145deg, #111827, #0f172a);
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi-label {
+      font-size: 0.78rem;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .kpi-value {
+      font-size: 1.45rem;
+      font-weight: 700;
+      margin-top: 4px;
+      color: #f8fafc;
+    }
+    .kpi-value.green { color: #34d399; }
+    .kpi-value.amber { color: #fbbf24; }
+    .kpi-value.cyan { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div>
+        <h1>Smart Street Light System</h1>
+        <p class="subtitle">Adaptive IoT Traffic Sensing &amp; Energy Optimization Simulation</p>
+      </div>
+      <div class="badges">
+        <span id="periodBadge" class="badge night">Night Mode</span>
+        <span class="badge success">● System Online</span>
+      </div>
+    </header>
+
+    <section class="kpi-row">
+      <div class="kpi-card">
+        <div class="kpi-label">Active / Glowing Poles</div>
+        <div id="kpiActive" class="kpi-value cyan">6 / 6</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Current Power Load</div>
+        <div id="kpiLoad" class="kpi-value amber">270 W</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Energy Saved</div>
+        <div id="kpiSavedPct" class="kpi-value green">55.0%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Est. Daily Savings</div>
+        <div id="kpiMoney" class="kpi-value green">₹10.56</div>
+      </div>
+    </section>
+
+    <section class="scene-card">
+      <canvas id="streetCanvas" width="1200" height="440"></canvas>
+      <div class="scene-hint">
+        Interactive: Kisi bhi pole par click karke <b>Fault</b> test karein • Cars guzarne par sirf paas wali light <b>100%</b> hoti hai aur car jaate hi wapas <b>DIM</b> hokar bijli bachati hai!
+      </div>
+    </section>
+
+    <section class="controls-panel">
+      <div class="control-group">
+        <label>Environment / Time</label>
+        <div class="btn-row">
+          <button onclick="setPeriod('Day', 85)">☀️ Day</button>
+          <button onclick="setPeriod('Dusk', 45)">🌆 Dusk</button>
+          <button onclick="setPeriod('Night', 18)">🌙 Night</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <label>Ambient Light Sensor: <span id="luxVal">22</span> Lux</label>
+        <input id="luxSlider" type="range" min="0" max="100" value="22" oninput="onLuxChange(this.value)" />
+      </div>
+
+      <div class="control-group">
+        <label>Traffic &amp; Sensor Controls</label>
+        <div class="btn-row">
+          <button id="autoCarBtn" class="active-btn" onclick="toggleCarAutoBoost()">Car Auto-Sense: ON</button>
+          <button class="accent-btn" onclick="triggerMotionPulse()">⚡ Test All-Pole Boost</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="bottom-grid">
+      <div class="panel">
+        <h3>Street Poles Status &amp; Override</h3>
+        <div id="poleControls" class="pole-list"></div>
+      </div>
+
+      <div class="panel">
+        <h3>System Event Log</h3>
+        <ul id="logList" class="log-list"></ul>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("streetCanvas");
+    const ctx = canvas.getContext("2d");
+
+    let appState = { lux: 22, period: "Night", motion_active: 0 };
+    let poles = [];
+    let carAutoBoost = true;
+    let poleBoostTimers = {};
+    let pulseActiveUntil = 0;
+
+    // Stars for Night sky
+    const stars = Array.from({ length: 48 }, (_, i) => ({
+      x: (i * 197 + 43) % 1180,
+      y: (i * 89 + 19) % 155,
+      r: (i % 3 === 0 ? 1.8 : 1.1),
+      phase: i * 0.7,
+    }));
+
+    // Moving clouds for Day/Dusk
+    const clouds = [
+      { x: 140, y: 52, speed: 0.25, scale: 1.0 },
+      { x: 520, y: 76, speed: 0.18, scale: 0.85 },
+      { x: 890, y: 46, speed: 0.22, scale: 1.1 },
+    ];
+
+    // Houses along the street
+    const houses = [
+      { x: 55, w: 118, h: 74, wall: "#e2e8f0", roof: "#b91c1c", win: "#fde047" },
+      { x: 235, w: 138, h: 88, wall: "#cbd5e1", roof: "#1d4ed8", win: "#facc15" },
+      { x: 430, w: 112, h: 70, wall: "#f1f5f9", roof: "#0f766e", win: "#fde047" },
+      { x: 605, w: 148, h: 92, wall: "#dbeafe", roof: "#9a3412", win: "#fef08a" },
+      { x: 815, w: 122, h: 76, wall: "#e2e8f0", roof: "#6d28d9", win: "#fde047" },
+      { x: 995, w: 142, h: 84, wall: "#cbd5e1", roof: "#b45309", win: "#facc15" },
+    ];
+
+    // Trees between houses
+    const trees = [198, 398, 572, 780, 962, 1158];
+
+    // Animated vehicles (cars + a bus/SUV)
+    const cars = [
+      { x: 60, y: 298, speed: 2.1, dir: 1, color: "#ef4444", w: 58, h: 21 },
+      { x: 610, y: 298, speed: 1.55, dir: 1, color: "#38bdf8", w: 68, h: 23 },
+      { x: 1020, y: 348, speed: 1.85, dir: -1, color: "#22c55e", w: 60, h: 21 },
+      { x: 360, y: 348, speed: 1.35, dir: -1, color: "#f59e0b", w: 64, h: 22 },
+    ];
+
+    function getPoleX(idx) {
+      const margin = 115;
+      const usable = canvas.width - margin * 2;
+      return margin + (usable / Math.max(1, poles.length - 1)) * idx;
+    }
+
+    function getBaseBrightness() {
+      if (appState.period === "Day" || appState.lux > 65) return 0;
+      if (appState.period === "Dusk" || appState.lux > 30) return 35;
+      return 45;
+    }
+
+    async function fetchStatus() {
+      const res = await fetch("/api/status");
+      const data = await res.json();
+      renderData(data);
+    }
+
+    function renderData(data) {
+      appState = data.state;
+      poles = data.poles;
+
+      document.getElementById("luxSlider").value = appState.lux;
+      document.getElementById("luxVal").textContent = appState.lux;
+
+      const pBadge = document.getElementById("periodBadge");
+      pBadge.textContent = `${appState.period} Mode`;
+      pBadge.className = `badge ${appState.period.toLowerCase()}`;
+
+      document.getElementById("logList").innerHTML = data.logs
+        .map((l) => `<li><span>${l.time_str}</span> ${l.message}</li>`)
+        .join("");
+
+      updateLiveMetricsAndList();
+    }
+
+    function updateLiveMetricsAndList() {
+      if (!poles.length) return;
+      const maxW = poles.reduce((acc, p) => acc + p.wattage, 0);
+      const currW = Math.round(
+        poles.reduce((acc, p) => acc + (p.status === "FAULT" ? 0 : (p.wattage * p.brightness) / 100), 0)
+      );
+      const isDark = appState.period !== "Day" && appState.lux <= 65;
+      const savedW = isDark ? Math.max(0, maxW - currW) : 0;
+      const savedPct = isDark && maxW > 0 ? ((savedW / maxW) * 100).toFixed(1) : "0.0";
+      const moneySaved = ((savedW / 1000) * 5 * 8).toFixed(2);
+      const activeCnt = poles.filter((p) => p.brightness > 0 && p.status !== "FAULT").length;
+
+      document.getElementById("kpiActive").textContent = `${activeCnt} / ${poles.length}`;
+      document.getElementById("kpiLoad").textContent = `${currW} W`;
+      document.getElementById("kpiSavedPct").textContent = `${savedPct}%`;
+      document.getElementById("kpiMoney").textContent = `₹${moneySaved}`;
+
+      const poleControls = document.getElementById("poleControls");
+      poleControls.innerHTML = poles
+        .map(
+          (p) => `
+          <div class="pole-chip ${p.status === "FAULT" ? "fault" : ""}">
+            <div>
+              <strong>${p.code}</strong> · ${p.location}
+              <span class="mini-tag">${p.brightness}% · ${p.status}</span>
+            </div>
+            <div class="chip-btns">
+              <button class="tiny-btn" onclick="poleAction(${p.id}, 'toggle_manual')">${p.mode === "MANUAL" ? "Auto" : "100%"}</button>
+              <button class="tiny-btn warn" onclick="poleAction(${p.id}, 'toggle_fault')">${p.status === "FAULT" ? "Fix" : "Fault"}</button>
+            </div>
+          </div>`
+        )
+        .join("");
+    }
+
+    async function setPeriod(period, lux) {
+      const res = await fetch("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ period, lux, motion: false }),
+      });
+      renderData(await res.json());
+    }
+
+    let luxTimer = null;
+    function onLuxChange(val) {
+      document.getElementById("luxVal").textContent = val;
+      clearTimeout(luxTimer);
+      luxTimer = setTimeout(async () => {
+        const lux = Number(val);
+        const period = lux > 65 ? "Day" : lux > 30 ? "Dusk" : "Night";
+        const res = await fetch("/api/simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lux, period, motion: false }),
+        });
+        renderData(await res.json());
+      }, 150);
+    }
+
+    async function triggerMotionPulse() {
+      pulseActiveUntil = Date.now() + 3000;
+      const res = await fetch("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lux: appState.lux,
+          period: appState.period,
+          motion: true,
+        }),
+      });
+      renderData(await res.json());
+      setTimeout(() => {
+        const baseB = getBaseBrightness();
+        poles.forEach((p) => {
+          if (p.mode === "AUTO" && p.status !== "FAULT") {
+            p.brightness = baseB;
+            p.status = baseB > 0 ? "DIM" : "OFF";
+          }
+        });
+        updateLiveMetricsAndList();
+      }, 3000);
+    }
+
+    async function poleAction(id, action) {
+      const res = await fetch("/api/pole", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action }),
+      });
+      renderData(await res.json());
+    }
+
+    function toggleCarAutoBoost() {
+      carAutoBoost = !carAutoBoost;
+      const btn = document.getElementById("autoCarBtn");
+      btn.textContent = `Car Auto-Sense: ${carAutoBoost ? "ON" : "OFF"}`;
+      btn.classList.toggle("active-btn", carAutoBoost);
+    }
+
+    canvas.addEventListener("click", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      const clickX = (e.clientX - rect.left) * scaleX;
+      const clickY = (e.clientY - rect.top) * scaleY;
+
+      poles.forEach((p, i) => {
+        const px = getPoleX(i);
+        if (Math.abs(clickX - px) < 28 && clickY > 110 && clickY < 290) {
+          poleAction(p.id, "toggle_fault");
+        }
+      });
+    });
+
+    function drawTree(x, groundY, isDay) {
+      ctx.fillStyle = "#5c3a21";
+      ctx.fillRect(x - 4, groundY - 26, 8, 26);
+      ctx.fillStyle = isDay ? "#16a34a" : "#14532d";
+      ctx.beginPath();
+      ctx.arc(x, groundY - 34, 18, 0, Math.PI * 2);
+      ctx.arc(x - 11, groundY - 26, 13, 0, Math.PI * 2);
+      ctx.arc(x + 11, groundY - 26, 13, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawSkyAndScenery(t) {
+      const isDay = appState.period === "Day" || appState.lux > 65;
+      const isDusk = !isDay && (appState.period === "Dusk" || appState.lux > 30);
+
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, 245);
+      if (isDay) {
+        skyGrad.addColorStop(0, "#0284c7");
+        skyGrad.addColorStop(0.6, "#38bdf8");
+        skyGrad.addColorStop(1, "#bae6fd");
+      } else if (isDusk) {
+        skyGrad.addColorStop(0, "#1e1b4b");
+        skyGrad.addColorStop(0.55, "#9a3412");
+        skyGrad.addColorStop(1, "#fb923c");
+      } else {
+        skyGrad.addColorStop(0, "#020617");
+        skyGrad.addColorStop(1, "#0f172a");
+      }
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, canvas.width, 245);
+
+      // Stars at night
+      if (!isDay && !isDusk) {
+        stars.forEach((s) => {
+          const alpha = 0.4 + 0.55 * Math.sin(t * 0.003 + s.phase);
+          ctx.fillStyle = `rgba(248, 250, 252, ${alpha})`;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      // Sun or Moon with halo
+      if (isDay) {
+        const sunHalo = ctx.createRadialGradient(1040, 62, 12, 1040, 62, 65);
+        sunHalo.addColorStop(0, "rgba(254, 240, 138, 0.95)");
+        sunHalo.addColorStop(1, "rgba(254, 240, 138, 0)");
+        ctx.fillStyle = sunHalo;
+        ctx.beginPath();
+        ctx.arc(1040, 62, 65, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#fde047";
+        ctx.beginPath();
+        ctx.arc(1040, 62, 26, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (!isDusk) {
+        const moonHalo = ctx.createRadialGradient(1040, 60, 10, 1040, 60, 52);
+        moonHalo.addColorStop(0, "rgba(226, 232, 240, 0.45)");
+        moonHalo.addColorStop(1, "rgba(226, 232, 240, 0)");
+        ctx.fillStyle = moonHalo;
+        ctx.beginPath();
+        ctx.arc(1040, 60, 52, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.beginPath();
+        ctx.arc(1040, 60, 21, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Moving clouds in Day/Dusk
+      if (isDay || isDusk) {
+        clouds.forEach((cl) => {
+          cl.x += cl.speed;
+          if (cl.x > canvas.width + 90) cl.x = -90;
+          ctx.fillStyle = isDay ? "rgba(255,255,255,0.82)" : "rgba(254,215,170,0.35)";
+          ctx.beginPath();
+          ctx.arc(cl.x, cl.y, 18 * cl.scale, 0, Math.PI * 2);
+          ctx.arc(cl.x + 18 * cl.scale, cl.y - 6 * cl.scale, 22 * cl.scale, 0, Math.PI * 2);
+          ctx.arc(cl.x + 38 * cl.scale, cl.y, 17 * cl.scale, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      // Hills
+      ctx.fillStyle = isDay ? "#22c55e" : isDusk ? "#27272a" : "#0b1324";
+      ctx.beginPath();
+      ctx.moveTo(0, 228);
+      ctx.quadraticCurveTo(260, 140, 560, 218);
+      ctx.quadraticCurveTo(890, 125, 1200, 212);
+      ctx.lineTo(1200, 245);
+      ctx.lineTo(0, 245);
+      ctx.closePath();
+      ctx.fill();
+
+      // Grass & Sidewalk
+      ctx.fillStyle = isDay ? "#4ade80" : "#14532d";
+      ctx.fillRect(0, 224, canvas.width, 44);
+      ctx.fillStyle = isDay ? "#cbd5e1" : "#334155";
+      ctx.fillRect(0, 266, canvas.width, 14);
+
+      // Houses
+      const lightsOn = !isDay;
+      houses.forEach((h) => {
+        const baseY = 234 - h.h;
+        // Chimney
+        ctx.fillStyle = "#475569";
+        ctx.fillRect(h.x + h.w - 28, baseY - 22, 12, 20);
+
+        // Main wall
+        ctx.fillStyle = h.wall;
+        ctx.fillRect(h.x, baseY, h.w, h.h);
+
+        // Roof
+        ctx.fillStyle = h.roof;
+        ctx.beginPath();
+        ctx.moveTo(h.x - 10, baseY);
+        ctx.lineTo(h.x + h.w / 2, baseY - 28);
+        ctx.lineTo(h.x + h.w + 10, baseY);
+        ctx.closePath();
+        ctx.fill();
+
+        // Door
+        ctx.fillStyle = "#451a03";
+        ctx.fillRect(h.x + h.w / 2 - 10, 234 - 30, 20, 30);
+
+        // Windows
+        [h.x + 15, h.x + h.w - 35].forEach((wx) => {
+          ctx.fillStyle = lightsOn ? h.win : "#334155";
+          ctx.fillRect(wx, baseY + 18, 20, 20);
+          ctx.strokeStyle = "#1e293b";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(wx, baseY + 18, 20, 20);
+        });
+      });
+
+      // Trees
+      trees.forEach((tx) => drawTree(tx, 234, isDay));
+
+      // Asphalt Road
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(0, 280, canvas.width, 160);
+
+      // Road curbs
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillRect(0, 280, canvas.width, 4);
+      ctx.fillRect(0, 435, canvas.width, 5);
+
+      // Center dashed divider
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 3;
+      ctx.setLineDash([26, 18]);
+      ctx.beginPath();
+      ctx.moveTo(0, 338);
+      ctx.lineTo(canvas.width, 338);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    function drawPoles() {
+      poles.forEach((p, i) => {
+        const x = getPoleX(i);
+        const poleTop = 132;
+        const poleBottom = 278;
+
+        // Pole base block
+        ctx.fillStyle = "#475569";
+        ctx.fillRect(x - 6, poleBottom - 8, 12, 8);
+
+        // Pole mast & arm
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(x, poleBottom);
+        ctx.lineTo(x, poleTop);
+        ctx.lineTo(x + 24, poleTop);
+        ctx.stroke();
+
+        const isFault = p.status === "FAULT";
+        const alpha = isFault ? 0 : Math.min(1, p.brightness / 100);
+
+        // Realistic cone light beam on road
+        if (alpha > 0.05) {
+          const spread = 48 + alpha * 54;
+          const beamGrad = ctx.createLinearGradient(x + 24, poleTop + 6, x + 24, 375);
+          beamGrad.addColorStop(0, `rgba(254, 240, 138, ${0.65 * alpha})`);
+          beamGrad.addColorStop(0.55, `rgba(250, 204, 21, ${0.26 * alpha})`);
+          beamGrad.addColorStop(1, "rgba(250, 204, 21, 0)");
+
+          ctx.fillStyle = beamGrad;
+          ctx.beginPath();
+          ctx.moveTo(x + 16, poleTop + 6);
+          ctx.lineTo(x + 32, poleTop + 6);
+          ctx.lineTo(x + 24 + spread, 375);
+          ctx.lineTo(x + 24 - spread, 375);
+          ctx.closePath();
+          ctx.fill();
+
+          // Road light pool
+          ctx.fillStyle = `rgba(253, 224, 71, ${0.22 * alpha})`;
+          ctx.beginPath();
+          ctx.ellipse(x + 24, 338, spread * 0.85, 18, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Lamp fixture
+        ctx.fillStyle = isFault ? "#ef4444" : alpha > 0.05 ? "#fef08a" : "#64748b";
+        ctx.beginPath();
+        ctx.arc(x + 24, poleTop + 5, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Status pill label above pole
+        ctx.fillStyle = isFault ? "#fca5a5" : p.brightness === 100 ? "#fde047" : "#f8fafc";
+        ctx.font = "bold 12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(isFault ? `${p.code} (FAULT)` : `${p.code} (${p.brightness}%)`, x + 8, poleTop - 12);
+      });
+    }
+
+    function boostPoleTemporarily(pole) {
+      if (pole.mode !== "AUTO" || pole.status === "FAULT") return;
+      const changed = pole.brightness < 100;
+      pole.brightness = 100;
+      pole.status = "ON";
+      if (changed) updateLiveMetricsAndList();
+
+      clearTimeout(poleBoostTimers[pole.id]);
+      poleBoostTimers[pole.id] = setTimeout(() => {
+        if (Date.now() < pulseActiveUntil) return;
+        if (pole.mode === "AUTO" && pole.status !== "FAULT") {
+          const baseB = getBaseBrightness();
+          pole.brightness = baseB;
+          pole.status = baseB > 0 ? "DIM" : "OFF";
+          updateLiveMetricsAndList();
+        }
+      }, 1600);
+    }
+
+    function updateAndDrawCars() {
+      const headlightsOn = appState.period !== "Day" && appState.lux <= 65;
+
+      cars.forEach((c) => {
+        c.x += c.speed * c.dir;
+        if (c.dir === 1 && c.x > canvas.width + 75) c.x = -85;
+        if (c.dir === -1 && c.x < -85) c.x = canvas.width + 75;
+
+        // Car body
+        ctx.fillStyle = c.color;
+        ctx.beginPath();
+        ctx.roundRect(c.x, c.y, c.w, c.h, 6);
+        ctx.fill();
+
+        // Cabin & glass
+        ctx.fillStyle = "#0f172a";
+        ctx.fillRect(c.x + 12, c.y - 10, c.w - 24, 11);
+
+        // Taillight
+        ctx.fillStyle = "#fca5a5";
+        const tailX = c.dir === 1 ? c.x : c.x + c.w - 4;
+        ctx.fillRect(tailX, c.y + 5, 4, 6);
+
+        // Wheels
+        ctx.fillStyle = "#090d16";
+        ctx.beginPath();
+        ctx.arc(c.x + 14, c.y + c.h, 6, 0, Math.PI * 2);
+        ctx.arc(c.x + c.w - 14, c.y + c.h, 6, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Headlight cone
+        if (headlightsOn) {
+          const beamX = c.dir === 1 ? c.x + c.w : c.x;
+          const grad = ctx.createLinearGradient(beamX, c.y + 10, beamX + c.dir * 105, c.y + 10);
+          grad.addColorStop(0, "rgba(254, 249, 195, 0.6)");
+          grad.addColorStop(1, "rgba(254, 249, 195, 0)");
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(beamX, c.y + 6);
+          ctx.lineTo(beamX + c.dir * 105, c.y - 10);
+          ctx.lineTo(beamX + c.dir * 105, c.y + 25);
+          ctx.lineTo(beamX, c.y + 16);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Per-pole proximity auto-boost (only nearby pole glows 100%, then dims back!)
+        if (carAutoBoost && headlightsOn && poles.length > 0) {
+          const carCenter = c.x + c.w / 2;
+          poles.forEach((p, idx) => {
+            const px = getPoleX(idx);
+            if (Math.abs(carCenter - px) < 75) {
+              boostPoleTemporarily(p);
+            }
+          });
+        }
+      });
+    }
+
+    function loop(timestamp) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawSkyAndScenery(timestamp || 0);
+      updateAndDrawCars();
+      drawPoles();
+      requestAnimationFrame(loop);
+    }
+
+    fetchStatus();
+    loop();
+  </script>
+</body>
+</html>
